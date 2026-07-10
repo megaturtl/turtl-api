@@ -1,13 +1,12 @@
 from fastapi import FastAPI
 
-app = FastAPI()
+from .routers import lastfm
+
+app = FastAPI(title="Turtl API")
+
+app.include_router(lastfm.router)
 
 
 @app.get("/")
 async def root():
-    return {"message": "Hello from Nix + FastAPI!"}
-
-
-@app.get("/weather")
-async def weather():
-    return {"condition": "Rainy"}
+    return {"status": "ok"}
