@@ -2,3 +2,7 @@
 /.direnv/
 result
 result-*
+
+# Python
+__pycache__
+.pytest_cache
