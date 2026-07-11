@@ -1,15 +1,14 @@
-import os
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from ..utils import fetch_json, relative_time
+from ..utils import fetch_json, relative_time, require_env, upstream_guard
 
 router = APIRouter(prefix="/lastfm", tags=["lastfm"])
 
 LASTFM_BASE_URL = "https://ws.audioscrobbler.com/2.0/"
-LASTFM_API_KEY = os.environ["LASTFM_API_KEY"]
+LASTFM_API_KEY = require_env("LASTFM_API_KEY")
 LASTFM_USERNAME = "megaturtl"
 
 
@@ -37,10 +36,6 @@ class NowPlayingResponse(BaseModel):
     artist: NowPlayingArtistResponse
     is_playing: bool
     time_since: str | None
-
-
-class LastFmResponse(BaseModel):
-    now_playing: NowPlayingResponse
 
 
 def fetch_lastfm_json(method: str, **params) -> dict:
@@ -76,12 +71,13 @@ def build_album(track_data: dict, artist_url: str) -> NowPlayingAlbumResponse | 
 
 
 def build_track(track_data: dict, artist_name: str) -> NowPlayingTrackResponse:
+    images = track_data.get("image", [])
     return NowPlayingTrackResponse(
         name=track_data["name"],
         url=track_data["url"],
         loved=track_data["loved"] == "1",
         plays=fetch_track_playcount(artist_name, track_data["name"]),
-        cover_url=track_data["image"][0]["#text"],
+        cover_url=images[-1]["#text"] if images else "",
     )
 
 
@@ -90,16 +86,25 @@ def build_now_playing(track_data: dict) -> NowPlayingResponse:
     is_playing = track_data.get("@attr", {}).get("nowplaying") == "true"
     played_at = track_data.get("date", {}).get("uts")
 
+    time_since = None
+    if not is_playing:
+        time_since = relative_time(int(played_at), "") if played_at else ""
+
     return NowPlayingResponse(
         track=build_track(track_data, artist.name),
         album=build_album(track_data, artist.url),
         artist=artist,
         is_playing=is_playing,
-        time_since=None if is_playing else relative_time(played_at, ""),
+        time_since=time_since,
     )
+
+
+class LastFmResponse(BaseModel):
+    now_playing: NowPlayingResponse
 
 
 @router.get("/")
 def get_current_track() -> LastFmResponse:
     track_data = fetch_recent_track()
-    return LastFmResponse(now_playing=build_now_playing(track_data))
+    with upstream_guard():
+        return LastFmResponse(now_playing=build_now_playing(track_data))

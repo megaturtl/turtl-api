@@ -1,9 +1,7 @@
-import os
-
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from ..utils import fetch_json
+from ..utils import fetch_json, require_env, upstream_guard
 
 router = APIRouter(prefix="/chiselmon", tags=["chiselmon"])
 
@@ -11,7 +9,7 @@ MODRINTH_BASE_URL = "https://api.modrinth.com/v2/"
 MODRINTH_PROJECT_SLUG = "chiselmon"
 
 CURSEFORGE_BASE_URL = "https://api.curseforge.com/v1/"
-CURSEFORGE_API_KEY = os.environ["CURSEFORGE_STUDIOS_API_KEY"]
+CURSEFORGE_API_KEY = require_env("CURSEFORGE_STUDIOS_API_KEY")
 CURSEFORGE_PROJECT_ID = 1475518
 
 
@@ -40,9 +38,10 @@ def fetch_curseforge_downloads() -> int:
 
 @router.get("/")
 def get_total_downloads() -> ChiselmonResponse:
-    return ChiselmonResponse(
-        downloads=DownloadsResponse(
-            modrinth=fetch_modrinth_downloads(),
-            curseforge=fetch_curseforge_downloads(),
+    with upstream_guard():
+        return ChiselmonResponse(
+            downloads=DownloadsResponse(
+                modrinth=fetch_modrinth_downloads(),
+                curseforge=fetch_curseforge_downloads(),
+            )
         )
-    )
