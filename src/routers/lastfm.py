@@ -1,15 +1,14 @@
 import os
 from urllib.parse import quote
 
-import requests
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from ..utils import relative_time
+from ..utils import fetch_json, relative_time
 
 router = APIRouter(prefix="/lastfm", tags=["lastfm"])
 
-BASE_URL = "https://ws.audioscrobbler.com/2.0/"
+LASTFM_BASE_URL = "https://ws.audioscrobbler.com/2.0/"
 LASTFM_API_KEY = os.environ["LASTFM_API_KEY"]
 LASTFM_USERNAME = "megaturtl"
 
@@ -40,56 +39,67 @@ class NowPlayingResponse(BaseModel):
     time_since: str | None
 
 
-@router.get("/")
-def get_current_track() -> NowPlayingResponse:
-    # extended=1 includes the loved flag and the artist url
-    data = fetch_lastfm("user.getrecenttracks", user=LASTFM_USERNAME, limit=1, extended=1)
-    tracks = data["recenttracks"].get("track", [])
-    if not tracks:
-        raise HTTPException(status_code=404, detail="No track data found")
-    track = tracks[0]
+class LastFmResponse(BaseModel):
+    now_playing: NowPlayingResponse
 
-    artist = NowPlayingArtistResponse(name=track["artist"]["name"], url=track["artist"]["url"])
-    album_name = track["album"]["#text"]
-    date = track.get("date")
 
-    return NowPlayingResponse(
-        track=NowPlayingTrackResponse(
-            name=track["name"],
-            url=track["url"],
-            loved=track["loved"] == "1",
-            plays=fetch_user_playcount(artist.name, track["name"]),
-            cover_url=track["image"][0]["#text"],
-        ),
-        album=NowPlayingAlbumResponse(name=album_name, url=f"{artist.url}/{quote(album_name)}")
-        if album_name
-        else None,
-        artist=artist,
-        is_playing=track.get("@attr", {}).get("nowplaying") == "true",
-        time_since=relative_time(int(date["uts"]), date["#text"]) if date else None,
+def fetch_lastfm_json(method: str, **params) -> dict:
+    return fetch_json(
+        LASTFM_BASE_URL,
+        params={"method": method, "format": "json", "api_key": LASTFM_API_KEY, **params},
     )
 
 
-def fetch_lastfm(method: str, **params) -> dict:
-    try:
-        response = requests.get(
-            BASE_URL,
-            params={"method": method, "format": "json", "api_key": LASTFM_API_KEY, **params},
-            timeout=10,
-        )
-        response.raise_for_status()
-    except requests.RequestException as error:
-        raise HTTPException(status_code=502, detail=f"Last.fm API error: {error}") from error
-
-    data = response.json()
-    if "error" in data:
-        raise HTTPException(status_code=502, detail=data.get("message", "Last.fm API error"))
-    return data
+def fetch_recent_track() -> dict:
+    data = fetch_lastfm_json("user.getrecenttracks", user=LASTFM_USERNAME, limit=1, extended=1)
+    tracks = data.get("recenttracks", {}).get("track", [])
+    if not tracks:
+        raise HTTPException(status_code=404, detail="No recent tracks found")
+    return tracks[0]
 
 
-def fetch_user_playcount(artist: str, track: str) -> int:
-    try:
-        data = fetch_lastfm("track.getInfo", artist=artist, track=track, username=LASTFM_USERNAME)
-    except HTTPException:
-        return 0
-    return int(data.get("track", {}).get("userplaycount") or 0)
+def fetch_track_playcount(artist: str, track: str) -> int:
+    data = fetch_lastfm_json("track.getInfo", artist=artist, track=track, username=LASTFM_USERNAME)
+    return data.get("track", {}).get("userplaycount", 0)
+
+
+def build_artist(track_data: dict) -> NowPlayingArtistResponse:
+    artist = track_data["artist"]
+    return NowPlayingArtistResponse(name=artist["name"], url=artist["url"])
+
+
+def build_album(track_data: dict, artist_url: str) -> NowPlayingAlbumResponse | None:
+    album_name = track_data.get("album", {}).get("#text")
+    if not album_name:
+        return None
+    return NowPlayingAlbumResponse(name=album_name, url=f"{artist_url}/{quote(album_name)}")
+
+
+def build_track(track_data: dict, artist_name: str) -> NowPlayingTrackResponse:
+    return NowPlayingTrackResponse(
+        name=track_data["name"],
+        url=track_data["url"],
+        loved=track_data["loved"] == "1",
+        plays=fetch_track_playcount(artist_name, track_data["name"]),
+        cover_url=track_data["image"][0]["#text"],
+    )
+
+
+def build_now_playing(track_data: dict) -> NowPlayingResponse:
+    artist = build_artist(track_data)
+    is_playing = track_data.get("@attr", {}).get("nowplaying") == "true"
+    played_at = track_data.get("date", {}).get("uts")
+
+    return NowPlayingResponse(
+        track=build_track(track_data, artist.name),
+        album=build_album(track_data, artist.url),
+        artist=artist,
+        is_playing=is_playing,
+        time_since=None if is_playing else relative_time(played_at, ""),
+    )
+
+
+@router.get("/")
+def get_current_track() -> LastFmResponse:
+    track_data = fetch_recent_track()
+    return LastFmResponse(now_playing=build_now_playing(track_data))
