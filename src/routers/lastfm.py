@@ -1,9 +1,9 @@
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import AliasPath, BaseModel, Field
 
-from ..utils import fetch_json, relative_time, require_env, upstream_guard
+from ..utils import fetch_json, relative_time, require_env
 
 router = APIRouter(prefix="/lastfm", tags=["lastfm"])
 
@@ -12,30 +12,71 @@ LASTFM_API_KEY = require_env("LASTFM_API_KEY")
 LASTFM_USERNAME = "megaturtl"
 
 
-class NowPlayingTrackResponse(BaseModel):
-    name: str
-    url: str
-    loved: bool
-    plays: int
-    cover_url: str
+class RecentTracksFetch(BaseModel):
+    """Data fetched from Lastfm's API for the most recently played tracks of the user."""
+
+    class Track(BaseModel):
+        class Artist(BaseModel):
+            name: str
+            url: str
+
+        class Album(BaseModel):
+            name: str = Field("", validation_alias="#text")
+
+        class Image(BaseModel):
+            url: str = Field("", validation_alias="#text")
+
+        class Date(BaseModel):
+            uts: int
+
+        class Attr(BaseModel):
+            nowplaying: bool = False
+
+        name: str
+        url: str
+        loved: bool = False
+        artist: Artist
+        album: Album = Field(default_factory=Album)
+        image: list[Image] = Field(default_factory=list)
+        date: Date | None = None
+        attr: Attr | None = Field(None, validation_alias="@attr")
+
+    tracks: list[Track] = Field(validation_alias=AliasPath("recenttracks", "track"))
 
 
-class NowPlayingArtistResponse(BaseModel):
-    name: str
-    url: str
+class TrackInfoFetch(BaseModel):
+    """Data fetched from Lastfm's API for a specific track in relation to the user."""
+
+    class Track(BaseModel):
+        userplaycount: int = 0
+
+    track: Track
 
 
-class NowPlayingAlbumResponse(BaseModel):
-    name: str
-    url: str
+class LastFmResponse(BaseModel):
+    class NowPlaying(BaseModel):
+        class Track(BaseModel):
+            name: str
+            url: str
+            loved: bool
+            plays: int
+            cover_url: str
 
+        class Artist(BaseModel):
+            name: str
+            url: str
 
-class NowPlayingResponse(BaseModel):
-    track: NowPlayingTrackResponse
-    album: NowPlayingAlbumResponse | None
-    artist: NowPlayingArtistResponse
-    is_playing: bool
-    time_since: str | None
+        class Album(BaseModel):
+            name: str
+            url: str
+
+        track: Track
+        album: Album | None
+        artist: Artist
+        is_playing: bool
+        time_since: str | None
+
+    now_playing: NowPlaying
 
 
 def fetch_lastfm_json(method: str, **params) -> dict:
@@ -45,66 +86,52 @@ def fetch_lastfm_json(method: str, **params) -> dict:
     )
 
 
-def fetch_recent_track() -> dict:
+def fetch_recent_track() -> RecentTracksFetch.Track:
     data = fetch_lastfm_json("user.getrecenttracks", user=LASTFM_USERNAME, limit=1, extended=1)
-    tracks = data.get("recenttracks", {}).get("track", [])
-    if not tracks:
+    recent = RecentTracksFetch.model_validate(data)
+    if not recent.tracks:
         raise HTTPException(status_code=404, detail="No recent tracks found")
-    return tracks[0]
+    return recent.tracks[0]
 
 
 def fetch_track_playcount(artist: str, track: str) -> int:
     data = fetch_lastfm_json("track.getInfo", artist=artist, track=track, username=LASTFM_USERNAME)
-    return data.get("track", {}).get("userplaycount", 0)
+    return TrackInfoFetch.model_validate(data).track.userplaycount
 
 
-def build_artist(track_data: dict) -> NowPlayingArtistResponse:
-    artist = track_data["artist"]
-    return NowPlayingArtistResponse(name=artist["name"], url=artist["url"])
+def build_now_playing(track: RecentTracksFetch.Track) -> LastFmResponse.NowPlaying:
+    NowPlaying = LastFmResponse.NowPlaying
+    artist = NowPlaying.Artist(name=track.artist.name, url=track.artist.url)
 
+    album = None
+    if track.album.name:
+        album = NowPlaying.Album(
+            name=track.album.name, url=f"{artist.url}/{quote(track.album.name)}"
+        )
 
-def build_album(track_data: dict, artist_url: str) -> NowPlayingAlbumResponse | None:
-    album_name = track_data.get("album", {}).get("#text")
-    if not album_name:
-        return None
-    return NowPlayingAlbumResponse(name=album_name, url=f"{artist_url}/{quote(album_name)}")
-
-
-def build_track(track_data: dict, artist_name: str) -> NowPlayingTrackResponse:
-    images = track_data.get("image", [])
-    return NowPlayingTrackResponse(
-        name=track_data["name"],
-        url=track_data["url"],
-        loved=track_data["loved"] == "1",
-        plays=fetch_track_playcount(artist_name, track_data["name"]),
-        cover_url=images[-1]["#text"] if images else "",
-    )
-
-
-def build_now_playing(track_data: dict) -> NowPlayingResponse:
-    artist = build_artist(track_data)
-    is_playing = track_data.get("@attr", {}).get("nowplaying") == "true"
-    played_at = track_data.get("date", {}).get("uts")
+    now_playing = track.attr.nowplaying if track.attr else False
+    played_at = track.date.uts if track.date else None
 
     time_since = None
-    if not is_playing:
-        time_since = relative_time(int(played_at), "") if played_at else ""
+    if not now_playing:
+        time_since = relative_time(played_at, "") if played_at else ""
 
-    return NowPlayingResponse(
-        track=build_track(track_data, artist.name),
-        album=build_album(track_data, artist.url),
+    return NowPlaying(
+        track=NowPlaying.Track(
+            name=track.name,
+            url=track.url,
+            loved=track.loved,
+            plays=fetch_track_playcount(track.artist.name, track.name),
+            cover_url=track.image[-1].url if track.image else "",
+        ),
+        album=album,
         artist=artist,
-        is_playing=is_playing,
+        is_playing=now_playing,
         time_since=time_since,
     )
 
 
-class LastFmResponse(BaseModel):
-    now_playing: NowPlayingResponse
-
-
 @router.get("/")
 def get_current_track() -> LastFmResponse:
-    track_data = fetch_recent_track()
-    with upstream_guard():
-        return LastFmResponse(now_playing=build_now_playing(track_data))
+    track = fetch_recent_track()
+    return LastFmResponse(now_playing=build_now_playing(track))

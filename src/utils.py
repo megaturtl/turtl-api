@@ -1,8 +1,6 @@
 import logging
 import os
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 
 import requests
 from fastapi import HTTPException
@@ -31,15 +29,6 @@ def relative_time(uts: int, fallback: str) -> str:
         hours = round(diff / SECONDS_IN_HOUR)
         return f"{hours} hr{'s' if hours != 1 else ''} ago"
     return fallback
-
-
-@contextmanager
-def upstream_guard() -> Iterator[None]:
-    """Convert an unexpected upstream JSON shape into a clean 502 instead of a 500."""
-    try:
-        yield
-    except (KeyError, IndexError, TypeError) as error:
-        raise HTTPException(status_code=502, detail="Unexpected response from upstream") from error
 
 
 def fetch_json(url: str, *, params: dict | None = None, headers: dict | None = None) -> dict:

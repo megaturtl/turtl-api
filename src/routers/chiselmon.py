@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from ..utils import fetch_json, require_env, upstream_guard
+from ..utils import fetch_json, require_env
 
 router = APIRouter(prefix="/chiselmon", tags=["chiselmon"])
 
@@ -13,18 +13,32 @@ CURSEFORGE_API_KEY = require_env("CURSEFORGE_STUDIOS_API_KEY")
 CURSEFORGE_PROJECT_ID = 1475518
 
 
-class DownloadsResponse(BaseModel):
-    modrinth: int
-    curseforge: int
+class ModrinthProjectFetch(BaseModel):
+    """Data fetched from Modrinth's API for a specific project."""
+
+    downloads: int = 0
+
+
+class CurseForgeModFetch(BaseModel):
+    """Data fetched from CurseForge's API for a specific mod."""
+
+    class Data(BaseModel):
+        downloadCount: int = 0
+
+    data: Data
 
 
 class ChiselmonResponse(BaseModel):
-    downloads: DownloadsResponse
+    class Downloads(BaseModel):
+        modrinth: int
+        curseforge: int
+
+    downloads: Downloads
 
 
 def fetch_modrinth_downloads() -> int:
     data = fetch_json(f"{MODRINTH_BASE_URL}project/{MODRINTH_PROJECT_SLUG}")
-    return data.get("downloads", 0)
+    return ModrinthProjectFetch.model_validate(data).downloads
 
 
 def fetch_curseforge_downloads() -> int:
@@ -33,15 +47,14 @@ def fetch_curseforge_downloads() -> int:
         "x-api-key": CURSEFORGE_API_KEY,
     }
     data = fetch_json(f"{CURSEFORGE_BASE_URL}mods/{CURSEFORGE_PROJECT_ID}", headers=HEADERS)
-    return data["data"].get("downloadCount", 0)
+    return CurseForgeModFetch.model_validate(data).data.downloadCount
 
 
 @router.get("/")
 def get_total_downloads() -> ChiselmonResponse:
-    with upstream_guard():
-        return ChiselmonResponse(
-            downloads=DownloadsResponse(
-                modrinth=fetch_modrinth_downloads(),
-                curseforge=fetch_curseforge_downloads(),
-            )
+    return ChiselmonResponse(
+        downloads=ChiselmonResponse.Downloads(
+            modrinth=fetch_modrinth_downloads(),
+            curseforge=fetch_curseforge_downloads(),
         )
+    )
