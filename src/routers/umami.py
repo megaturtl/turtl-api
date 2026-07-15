@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 import time
 
 import requests
@@ -28,7 +29,16 @@ class UmamiResponse(BaseModel):
     visitorsAllTime: int
 
 
-def get_token() -> str:
+@dataclass
+class TokenCache:
+    token: str = ""
+
+
+_token_cache = TokenCache()
+
+
+def login() -> str:
+    """Authenticate with Umami and cache the resulting token."""
     response = requests.post(
         f"{UMAMI_BASE_URL}auth/login",
         json={
@@ -37,25 +47,36 @@ def get_token() -> str:
         },
         timeout=10,
     )
-
     response.raise_for_status()
-    return response.json()["token"]
+    token = response.json()["token"]
+
+    _token_cache.token = token
+    return token
+
+
+def _request_stats(token: str, params: dict) -> dict:
+    return fetch_json(
+        f"{UMAMI_BASE_URL}websites/{UMAMI_WEBSITE_ID}/stats",
+        params=params,
+        headers={"Authorization": f"Bearer {token}"},
+    )
 
 
 def fetch_umami_stats(days: int = 9999) -> UmamiStatsFetch:
     end_ms = int(time.time() * 1000)
     start_ms = end_ms - days * 24 * 60 * 60 * 1000
+    params = {"startAt": start_ms, "endAt": end_ms}
 
-    data = fetch_json(
-        f"{UMAMI_BASE_URL}websites/{UMAMI_WEBSITE_ID}/stats",
-        params={
-            "startAt": start_ms,
-            "endAt": end_ms,
-        },
-        headers={
-            "Authorization": f"Bearer {get_token()}",
-        },
-    )
+    token = _token_cache.token or login()
+
+    try:
+        data = _request_stats(token, params)
+    except requests.HTTPError as exc:
+        if exc.response is not None and exc.response.status_code == 401:
+            token = login()
+            data = _request_stats(token, params)
+        else:
+            raise
 
     return UmamiStatsFetch.model_validate(data)
 
