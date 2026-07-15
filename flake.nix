@@ -3,7 +3,11 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-  outputs = {nixpkgs, ...}: let
+  outputs = {
+    nixpkgs,
+    self,
+    ...
+  }: let
     lib = nixpkgs.lib;
 
     systems = [
@@ -23,7 +27,6 @@
       default = pkgs.mkShell {
         packages = [
           (pkgs.python3.withPackages pythonPackages)
-
           pkgs.ruff
           pkgs.ty
         ];
@@ -32,6 +35,13 @@
           export PYTHONPATH="$PWD''${PYTHONPATH:+:$PYTHONPATH}"
         '';
       };
+    });
+
+    packages = forEachSystem (system: let
+      pkgs = nixpkgs.legacyPackages.${system};
+    in {
+      default = pkgs.callPackage ./package.nix {};
+      turtl-api = self.packages.${system}.default;
     });
   };
 }
