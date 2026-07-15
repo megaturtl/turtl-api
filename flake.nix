@@ -43,5 +43,7 @@
       default = pkgs.callPackage ./package.nix {};
       turtl-api = self.packages.${system}.default;
     });
+
+    nixosModules.default = import ./module.nix;
   };
 }
