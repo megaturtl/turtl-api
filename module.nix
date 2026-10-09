@@ -15,9 +15,21 @@ in {
       description = "turtl-api package to run";
     };
 
+    host = lib.mkOption {
+      type = lib.types.str;
+      default = "127.0.0.1";
+      description = "Address on which Turtl API listens. The loopback default limits access to local processes.";
+    };
+
     port = lib.mkOption {
       type = lib.types.port;
       default = 8000;
+    };
+
+    umamiBaseUrl = lib.mkOption {
+      type = lib.types.str;
+      example = "http://127.0.0.1:3010/api/";
+      description = "Base URL for the Umami API, including /api/. Sets UMAMI_BASE_URL.";
     };
 
     user = lib.mkOption {
@@ -44,9 +56,10 @@ in {
       wantedBy = ["multi-user.target"];
       after = ["network.target"];
 
+      environment.UMAMI_BASE_URL = cfg.umamiBaseUrl;
       serviceConfig =
         {
-          ExecStart = "${cfg.package}/bin/turtl-api --host 0.0.0.0 --port ${toString cfg.port}";
+          ExecStart = "${cfg.package}/bin/turtl-api --host ${lib.escapeShellArg cfg.host} --port ${toString cfg.port}";
           User = cfg.user;
           Group = cfg.user;
           Restart = "on-failure";

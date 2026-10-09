@@ -9,7 +9,7 @@ from ..utils import fetch_json, require_env
 
 router = APIRouter(prefix="/umami", tags=["umami"])
 
-UMAMI_BASE_URL = "https://umami.turtl.cc/api/"
+UMAMI_BASE_URL = require_env("UMAMI_BASE_URL").rstrip("/") + "/"
 UMAMI_WEBSITE_ID = "ca964212-4615-4e7b-ad3b-33dee8e61501"
 
 UMAMI_USERNAME = require_env("UMAMI_USERNAME")
